@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [{ "command": "node .cursor/hooks/garden-session.mjs" }],
+    "sessionEnd": [{ "command": "node .cursor/hooks/garden-session.mjs" }],
+    "stop": [{ "command": "node .cursor/hooks/garden-session.mjs" }],
+    "afterAgentResponse": [{ "command": "node .cursor/hooks/garden-session.mjs" }]
+  }
+}
