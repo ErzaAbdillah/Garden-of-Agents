@@ -57,7 +57,7 @@ export function KnowledgeView({ cursor, gemini, orchestrator }: KnowledgeViewPro
               Latest hook: {cursor.ideSessions[0].event} from {cursor.ideSessions[0].sessionId}.
             </p>
           ) : (
-            <p>Session hooks will record IDE starts, stops, and replies on the local server.</p>
+            <p>Session hooks record IDE starts, stops, and replies when the local server is running.</p>
           )}
         </article>
       </div>

@@ -15,7 +15,24 @@ import type { GardenView } from './types'
 import './index.css'
 
 export default function App() {
-  const { agents, tasks, stats, status, cursor, gemini, orchestrator } = useGardenRuntime()
+  const {
+    agents,
+    tasks,
+    stats,
+    status,
+    cursor,
+    gemini,
+    orchestrator,
+    geminiNextIndex,
+    refreshHealth,
+    applyHealthPayload,
+    recordGeminiNotes,
+    recordCursorAgents,
+    recordCursorRun,
+    recordOrchestrator,
+    resetSessionKeys,
+  } = useGardenRuntime()
+
   const modeLabel =
     status.geminiLive && status.cursorLive
       ? 'Gemini and Cursor live'
@@ -23,9 +40,11 @@ export default function App() {
         ? 'Gemini connected'
         : status.cursorLive
           ? 'Cursor Cloud connected'
-          : status.serverOnline
-            ? 'Local server simulation'
-            : 'Browser fallback simulation'
+          : status.serverKind === 'vercel'
+            ? 'Vercel serverless simulation'
+            : status.serverOnline
+              ? 'Local server simulation'
+              : 'Browser fallback simulation'
   const [view, setView] = useState<GardenView>('overview')
   const [selectedId, setSelectedId] = useState('research')
   const [missionOpen, setMissionOpen] = useState(false)
@@ -91,9 +110,33 @@ export default function App() {
           <KnowledgeView cursor={cursor} gemini={gemini} orchestrator={orchestrator} />
         ) : null}
         {view === 'connections' ? (
-          <ConnectionsView status={status} cursor={cursor} gemini={gemini} orchestrator={orchestrator} />
+          <ConnectionsView
+            agents={agents}
+            status={status}
+            cursor={cursor}
+            gemini={gemini}
+            orchestrator={orchestrator}
+            geminiNextIndex={geminiNextIndex}
+            onGeminiNote={recordGeminiNotes}
+            onCursorRun={recordCursorRun}
+            onRefreshAgents={refreshHealth}
+          />
         ) : null}
-        {view === 'settings' ? <SettingsView status={status} /> : null}
+        {view === 'settings' ? (
+          <SettingsView
+            status={status}
+            onKeysUpdated={(payload) => {
+              applyHealthPayload(payload)
+              if (payload.cursorLive && payload.cursorAgents) {
+                recordCursorAgents(payload.cursorAgents)
+              }
+              if (payload.geminiNote) {
+                recordGeminiNotes([payload.geminiNote], payload.geminiModel, payload.nextIndex)
+              }
+            }}
+            onClearSessionKeys={resetSessionKeys}
+          />
+        ) : null}
 
         <GardenFooter stats={stats} />
       </main>
@@ -102,7 +145,24 @@ export default function App() {
         <TopBar onLaunch={() => setMissionOpen(true)} modeLabel={modeLabel} />
         <AgentInspector agent={selected} agents={agents} onSelect={setSelectedId} />
       </div>
-      <MissionDialog open={missionOpen} onClose={() => setMissionOpen(false)} />
+      <MissionDialog
+        open={missionOpen}
+        onClose={() => setMissionOpen(false)}
+        onMissionResult={(payload) => {
+          if (payload.orchestrator) {
+            recordOrchestrator(payload.orchestrator)
+          }
+          if (payload.geminiNotes && payload.geminiNotes.length > 0) {
+            recordGeminiNotes(payload.geminiNotes, payload.geminiModel)
+          }
+          if (payload.cursorAgents) {
+            recordCursorAgents(payload.cursorAgents)
+          }
+          if (payload.cursorRun) {
+            recordCursorRun(payload.cursorRun)
+          }
+        }}
+      />
     </div>
   )
 }

@@ -16,5 +16,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["server", "shared", "src/data/garden.ts", "src/types.ts"]
+  "include": ["api", "server", "shared", "src/data/garden.ts", "src/types.ts"]
 }

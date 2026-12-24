@@ -1,11 +1,34 @@
 import { useEffect, useState } from 'react'
+import { apiFetch } from '../lib/gardenClient'
+import type {
+  CursorCloudAgentSummary,
+  CursorRunTrace,
+  GeminiAgentNote,
+  OrchestratorGardenState,
+} from '../types'
 
 interface MissionDialogProps {
   open: boolean
   onClose: () => void
+  onMissionResult: (payload: {
+    orchestrator?: OrchestratorGardenState
+    geminiNotes?: GeminiAgentNote[]
+    geminiModel?: string
+    cursorAgents?: CursorCloudAgentSummary[]
+    cursorRun?: CursorRunTrace | null
+  }) => void
 }
 
-export function MissionDialog({ open, onClose }: MissionDialogProps) {
+interface MissionApiResponse extends Partial<OrchestratorGardenState> {
+  ok?: boolean
+  message?: string
+  geminiNotes?: GeminiAgentNote[]
+  geminiModel?: string
+  cursorAgents?: CursorCloudAgentSummary[]
+  cursorRun?: CursorRunTrace
+}
+
+export function MissionDialog({ open, onClose, onMissionResult }: MissionDialogProps) {
   const [mission, setMission] = useState(
     'Implement the next garden task and report progress back to the orchestrator.',
   )
@@ -46,8 +69,8 @@ export function MissionDialog({ open, onClose }: MissionDialogProps) {
         <p className="eyebrow">Orchestrator</p>
         <h2 id="mission-title">Start a garden mission</h2>
         <p>
-          The local orchestrator plans the work, updates the Gemini grove, and creates a Cursor Cloud
-          Agent itself when the mission needs implementation.
+          The orchestrator plans the work with Gemini, updates the grove, and creates a Cursor Cloud
+          Agent when a real repository URL and Cursor key are ready.
         </p>
         <label>
           Mission
@@ -68,17 +91,35 @@ export function MissionDialog({ open, onClose }: MissionDialogProps) {
             onClick={() => {
               setBusy(true)
               setMessage('Starting the garden mission…')
-              void fetch('/api/orchestrator/mission', {
+              void apiFetch('/api/orchestrator/mission', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ mission, repository }),
               })
                 .then(async (response) => {
-                  const body = (await response.json()) as { message?: string }
+                  const body = (await response.json()) as MissionApiResponse
+                  if (body.phase && body.steps) {
+                    onMissionResult({
+                      orchestrator: {
+                        phase: body.phase,
+                        mission: body.mission ?? mission,
+                        repository: body.repository ?? repository,
+                        summary: body.summary ?? '',
+                        thought: body.thought ?? body.message ?? '',
+                        error: body.error ?? '',
+                        launchedAgentId: body.launchedAgentId ?? '',
+                        steps: body.steps,
+                      },
+                      geminiNotes: body.geminiNotes,
+                      geminiModel: body.geminiModel,
+                      cursorAgents: body.cursorAgents,
+                      cursorRun: body.cursorRun,
+                    })
+                  }
                   setMessage(body.message ?? 'Mission request finished.')
                 })
                 .catch(() => {
-                  setMessage('Could not reach the local server. The mission was not started.')
+                  setMessage('Could not reach the API backend. The mission was not started.')
                 })
                 .finally(() => {
                   setBusy(false)
