@@ -1,28 +1,98 @@
 import type { SDKMessage } from '@cursor/sdk'
-import {
-  GEMINI_AGENT_IDS,
-  GEMINI_ROOT,
-  buildGeminiAgentPrompt,
-  clipText,
-  isHttpsRepo,
-  localOrchestratorPlan,
-  parseGeminiAgentReply,
-  parseOrchestratorPlan,
-  pickGeminiModel,
-  redactSecret,
-  type GeminiModelInfo,
-} from '../shared/gemini-helpers'
-import { buildStats, createInitialSnapshot } from '../shared/simulation'
-import type {
-  CursorCloudAgentSummary,
-  CursorRunTrace,
-  GardenAgent,
-  GeminiAgentNote,
-  OrchestratorGardenState,
-  OrchestratorStep,
-} from '../src/types'
 
 export const maxDuration = 60
+
+const GEMINI_ROOT = 'https://generativelanguage.googleapis.com/v1beta'
+
+const PREFERRED_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-helium',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+]
+
+const GEMINI_AGENT_IDS = [
+  'research',
+  'planner',
+  'writer',
+  'reviewer',
+  'memory',
+  'scout',
+] as const
+
+type AgentStatus = 'working' | 'thinking' | 'reviewing' | 'idle' | 'done'
+type AgentSource = 'orchestrator' | 'gemini' | 'cursor-cloud'
+type KeySource = 'env' | 'session' | 'none'
+
+interface GardenAgent {
+  id: string
+  name: string
+  role: string
+  source: AgentSource
+  status: AgentStatus
+  task: string
+  thought: string
+  progress: number
+  collaborators: string[]
+  x: number
+  y: number
+}
+
+interface GardenTask {
+  id: string
+  title: string
+  ownerId: string
+  status: AgentStatus
+  progress: number
+}
+
+interface CursorCloudAgentSummary {
+  id: string
+  name: string
+  summary: string
+  status: string
+  repos: string[]
+}
+
+interface CursorRunTrace {
+  agentId: string
+  runId: string
+  status: string
+  lines: string[]
+}
+
+interface GeminiAgentNote {
+  agentId: string
+  thought: string
+  task: string
+  note: string
+  updatedAt: number
+}
+
+interface OrchestratorStep {
+  id: string
+  label: string
+  detail: string
+}
+
+interface OrchestratorGardenState {
+  phase: 'idle' | 'planning' | 'delegating' | 'waiting' | 'running' | 'done' | 'cancelled' | 'error'
+  mission: string
+  repository: string
+  summary: string
+  thought: string
+  error: string
+  launchedAgentId: string
+  steps: OrchestratorStep[]
+}
+
+interface GeminiModelInfo {
+  name?: string
+  baseModelId?: string
+  supportedGenerationMethods?: string[]
+}
 
 interface GeminiGenerateResponse {
   candidates?: Array<{
@@ -36,13 +106,267 @@ interface GeminiGenerateResponse {
   }
 }
 
-type KeySource = 'env' | 'session' | 'none'
+interface OrchestratorPlan {
+  summary: string
+  researchNote: string
+  writerBrief: string
+  reviewNote: string
+  needsCloudAgent: boolean
+  cloudPrompt: string
+}
 
 interface ResolvedKeys {
   geminiKey: string
   cursorKey: string
   geminiSource: KeySource
   cursorSource: KeySource
+}
+
+const DEFAULT_AGENTS: GardenAgent[] = [
+  {
+    id: 'orchestrator',
+    name: 'Garden Orchestrator',
+    role: 'Mission coordinator',
+    source: 'orchestrator',
+    status: 'working',
+    task: 'Routing the next mission across the grove',
+    thought: 'Research is gathering sources. Reviewer will inspect the draft next.',
+    progress: 64,
+    collaborators: ['research', 'planner', 'writer', 'reviewer'],
+    x: 50,
+    y: 44,
+  },
+  {
+    id: 'research',
+    name: 'Research Agent',
+    role: 'Gemini experiment agent',
+    source: 'gemini',
+    status: 'thinking',
+    task: 'Collecting references for the garden brief',
+    thought: 'Comparing three source clusters before writing the summary.',
+    progress: 38,
+    collaborators: ['orchestrator', 'writer'],
+    x: 37,
+    y: 31,
+  },
+  {
+    id: 'planner',
+    name: 'Planner Agent',
+    role: 'Gemini experiment agent',
+    source: 'gemini',
+    status: 'working',
+    task: 'Turning goals into small tasks',
+    thought: 'The next Cloud Agent should take the implementation branch.',
+    progress: 52,
+    collaborators: ['orchestrator', 'coder', 'scout'],
+    x: 52,
+    y: 26,
+  },
+  {
+    id: 'writer',
+    name: 'Writer Agent',
+    role: 'Gemini experiment agent',
+    source: 'gemini',
+    status: 'working',
+    task: 'Drafting a calm status update',
+    thought: 'Keeping the summary short and specific for the keeper.',
+    progress: 45,
+    collaborators: ['research', 'reviewer'],
+    x: 31,
+    y: 52,
+  },
+  {
+    id: 'reviewer',
+    name: 'Reviewer Agent',
+    role: 'Gemini experiment agent',
+    source: 'gemini',
+    status: 'reviewing',
+    task: 'Checking claims and edge cases',
+    thought: 'Two points need a clearer source before this branch closes.',
+    progress: 71,
+    collaborators: ['writer', 'orchestrator'],
+    x: 68,
+    y: 37,
+  },
+  {
+    id: 'coder',
+    name: 'Cloud Coder',
+    role: 'Cursor Cloud Agent',
+    source: 'cursor-cloud',
+    status: 'idle',
+    task: 'Waiting for a Cloud Agent mission',
+    thought: 'Ready to launch when a Cursor API key is stored on the server.',
+    progress: 0,
+    collaborators: ['planner', 'reviewer'],
+    x: 70,
+    y: 56,
+  },
+  {
+    id: 'scout',
+    name: 'Status Scout',
+    role: 'Gemini experiment agent',
+    source: 'gemini',
+    status: 'working',
+    task: 'Watching handoffs between agents',
+    thought: 'Memory is idle. No stalled branch detected.',
+    progress: 58,
+    collaborators: ['orchestrator', 'memory'],
+    x: 57,
+    y: 58,
+  },
+  {
+    id: 'memory',
+    name: 'Memory Agent',
+    role: 'Gemini experiment agent',
+    source: 'gemini',
+    status: 'idle',
+    task: 'Keeping recent garden notes warm',
+    thought: 'Last summary saved cleanly to the orchard ledger.',
+    progress: 100,
+    collaborators: ['scout', 'research'],
+    x: 43,
+    y: 64,
+  },
+]
+
+const DEFAULT_TASKS: GardenTask[] = [
+  { id: 't1', title: 'Collect references for the garden brief', ownerId: 'research', status: 'thinking', progress: 38 },
+  { id: 't2', title: 'Split the next feature into small steps', ownerId: 'planner', status: 'working', progress: 52 },
+  { id: 't3', title: 'Draft the calm status update', ownerId: 'writer', status: 'working', progress: 45 },
+  { id: 't4', title: 'Review claims and edge cases', ownerId: 'reviewer', status: 'reviewing', progress: 71 },
+  { id: 't5', title: 'Keep recent garden notes warm', ownerId: 'memory', status: 'done', progress: 100 },
+]
+
+function buildStats(agents: GardenAgent[], tasksCompleted: number) {
+  const activeAgents = agents.filter(
+    (agent) => agent.status === 'working' || agent.status === 'thinking' || agent.status === 'reviewing',
+  ).length
+  const busyRatio = agents.length === 0 ? 0 : activeAgents / agents.length
+  return {
+    harmony: Number((96.4 + busyRatio * 2.8).toFixed(1)),
+    activeAgents,
+    tasksCompleted,
+  }
+}
+
+function clipText(value: string, max = 220) {
+  const next = value.replace(/\s+/g, ' ').trim()
+  return next.length > max ? `${next.slice(0, max - 1)}…` : next
+}
+
+function redactSecret(message: string, secret?: string) {
+  if (!secret) {
+    return message
+  }
+  return message.split(secret).join('[redacted]')
+}
+
+function isHttpsRepo(value: string) {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !value.includes('your-org/your-repo')
+  } catch {
+    return false
+  }
+}
+
+function geminiModelId(info: GeminiModelInfo) {
+  if (info.baseModelId) {
+    return info.baseModelId
+  }
+  return info.name?.replace(/^models\//, '') ?? ''
+}
+
+function pickGeminiModel(models: GeminiModelInfo[]) {
+  const usable = models
+    .filter((item) => item.supportedGenerationMethods?.includes('generateContent'))
+    .map(geminiModelId)
+    .filter(
+      (id) =>
+        Boolean(id) &&
+        !id.includes('embedding') &&
+        !id.includes('imagen') &&
+        !id.includes('veo') &&
+        !id.includes('tts') &&
+        !id.includes('live') &&
+        !id.includes('audio'),
+    )
+
+  for (const preferred of PREFERRED_GEMINI_MODELS) {
+    if (usable.includes(preferred)) {
+      return preferred
+    }
+  }
+
+  return (
+    usable.find((id) => id.includes('flash-lite')) ||
+    usable.find((id) => id.includes('flash')) ||
+    usable[0] ||
+    ''
+  )
+}
+
+function stripJsonFence(raw: string) {
+  const trimmed = raw.trim()
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  return match ? match[1] : trimmed
+}
+
+function parseGeminiAgentReply(raw: string, agent: GardenAgent) {
+  const cleaned = stripJsonFence(raw)
+  try {
+    const parsed = JSON.parse(cleaned) as { thought?: string; task?: string; note?: string }
+    return {
+      thought: clipText(parsed.thought || cleaned),
+      task: clipText(parsed.task || agent.task, 120),
+      note: clipText(parsed.note || parsed.thought || cleaned),
+    }
+  } catch {
+    return {
+      thought: clipText(cleaned),
+      task: agent.task,
+      note: clipText(cleaned),
+    }
+  }
+}
+
+function buildGeminiAgentPrompt(agent: GardenAgent, gardenSummary: string) {
+  return [
+    'You are a calm experiment agent inside Garden of Agents.',
+    `Role: ${agent.name}. ${agent.role}.`,
+    `Current task: ${agent.task}.`,
+    `Garden state: ${gardenSummary}`,
+    'Reply with JSON only, using keys thought, task, and note.',
+    'Keep each value under 180 characters. Do not mention API keys or secrets.',
+  ].join(' ')
+}
+
+function localOrchestratorPlan(mission: string): OrchestratorPlan {
+  return {
+    summary: `Local plan for: ${mission}`,
+    researchNote: 'Simulation gathered a short garden brief from the mission text.',
+    writerBrief: 'Simulation drafted a keeper update from the mission.',
+    reviewNote: 'Simulation checked that the mission has a clear implementation branch.',
+    needsCloudAgent: true,
+    cloudPrompt: mission,
+  }
+}
+
+function parseOrchestratorPlan(raw: string, mission: string): OrchestratorPlan {
+  const cleaned = stripJsonFence(raw)
+  try {
+    const parsed = JSON.parse(cleaned) as Partial<OrchestratorPlan>
+    return {
+      summary: clipText(parsed.summary || `Plan for: ${mission}`),
+      researchNote: clipText(parsed.researchNote || 'Research notes are ready for the grove.'),
+      writerBrief: clipText(parsed.writerBrief || 'Writer brief is ready.'),
+      reviewNote: clipText(parsed.reviewNote || 'Review notes are ready.'),
+      needsCloudAgent: parsed.needsCloudAgent !== false,
+      cloudPrompt: clipText(parsed.cloudPrompt || mission, 400),
+    }
+  } catch {
+    return localOrchestratorPlan(mission)
+  }
 }
 
 function json(status: number, body: unknown) {
@@ -330,8 +654,8 @@ function buildStatusPayload(
 function getPathname(request: Request) {
   const url = new URL(request.url)
   const matched = url.searchParams.get('path')
-  if (url.pathname === '/api' && matched) {
-    return `/api/${matched.replace(/^\/+/, '')}`
+  if (matched) {
+    return `/api/${matched.replace(/^\/+/, '').replace(/\/+$/, '')}`
   }
   return url.pathname.replace(/\/+$/, '') || '/'
 }
@@ -339,7 +663,9 @@ function getPathname(request: Request) {
 async function handleApi(request: Request) {
   const method = request.method.toUpperCase()
   const pathname = getPathname(request)
-  const baseSnapshot = createInitialSnapshot()
+  const baseAgents = DEFAULT_AGENTS.map((agent) => ({ ...agent }))
+  const baseTasks = DEFAULT_TASKS.map((task) => ({ ...task }))
+  const baseStats = buildStats(baseAgents, 23)
 
   if (method === 'GET' && pathname === '/api/health') {
     const keys = resolveKeys(request)
@@ -387,8 +713,10 @@ async function handleApi(request: Request) {
     return json(200, {
       type: 'snapshot',
       mode: status.mode,
-      ...baseSnapshot,
-      stats: buildStats(baseSnapshot.agents, baseSnapshot.stats.tasksCompleted),
+      agents: baseAgents,
+      tasks: baseTasks,
+      stats: baseStats,
+      cycle: 0,
       cursor: {
         live: cursor.live,
         error: cursor.error,
@@ -474,7 +802,7 @@ async function handleApi(request: Request) {
       let passWarning = ''
       if (gemini.live && gemini.model && keys.geminiKey) {
         try {
-          const pass = await runGeminiSinglePass(keys.geminiKey, gemini.model, baseSnapshot.agents, 0)
+          const pass = await runGeminiSinglePass(keys.geminiKey, gemini.model, baseAgents, 0)
           initialNote = pass.note
           nextIndex = pass.nextIndex
         } catch (cause) {
@@ -538,7 +866,7 @@ async function handleApi(request: Request) {
           message: check.error || 'Gemini key could not be verified.',
         })
       }
-      const agents = Array.isArray(body.agents) && body.agents.length > 0 ? body.agents : baseSnapshot.agents
+      const agents = Array.isArray(body.agents) && body.agents.length > 0 ? body.agents : baseAgents
       const pass = await runGeminiSinglePass(
         keys.geminiKey,
         check.model,
